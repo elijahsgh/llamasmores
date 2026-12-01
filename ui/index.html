@@ -1,0 +1,948 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LlamaSmores — Multi-Model &amp; KV Cache Manager</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='2' y='2' width='60' height='60' rx='14' fill='%231a120e' stroke='%23744e34' stroke-width='2'/%3E%3Crect x='11' y='41' width='42' height='8' rx='2.5' fill='%23d69852'/%3E%3Crect x='10' y='34' width='44' height='8' rx='2.5' fill='%23542f1e'/%3E%3Crect x='9' y='24' width='46' height='11' rx='5.5' fill='%23fdf5e8'/%3E%3Crect x='11' y='17' width='42' height='8' rx='2.5' fill='%23d69852'/%3E%3Cpath d='M48 7c3 4 4.5 7 3.5 10a4.2 4.2 0 0 1-7.5 0c-1-3 .5-6 4-10z' fill='%23f07626'/%3E%3Ccircle cx='47.8' cy='15' r='2' fill='%23ffd875'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      /* S'mores Campfire Dark Palette */
+      --bg: #16100d;             /* Roasted espresso / night campfire */
+      --surface: #221814;        /* Dark bittersweet chocolate */
+      --surface-2: #2f211b;      /* Warm milk chocolate */
+      --surface-hover: #3b2a22;  /* Toasted milk chocolate */
+      --border: #443025;         /* Graham cracker crust */
+      --border-hi: #6d4c38;      /* Warm toasted border */
+      --text: #fdf6ec;           /* Marshmallow cream */
+      --muted: #c9b09a;          /* Toasted graham crumb */
+      --dim: #8f745f;            /* Cocoa dust */
+      --accent: #f08c3a;         /* Campfire ember */
+      --accent-hi: #f6a452;      /* Bright ember */
+      --graham: #d99b52;         /* Golden graham cracker */
+      --mallow: #f7e6cc;         /* Toasted marshmallow */
+      --green: #5cc88a;          /* Campfire pine (live / active GPU) */
+      --amber: #f5b841;          /* Toasted honey (unflushed / warn) */
+      --red: #e86352;            /* Hot coal crimson (danger / high VRAM) */
+      --hot: #f08c3a;            /* Warm SHM tier */
+      --disk: #b68f68;           /* Cold NVMe graham/cocoa tier */
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html {
+      background: var(--bg);
+      color-scheme: dark;
+    }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(ellipse 78% 36% at 50% -10%, rgba(240, 140, 58, 0.14), transparent 72%),
+        radial-gradient(ellipse 45% 28% at 15% 0%, rgba(217, 155, 82, 0.08), transparent 65%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    /* Subtle s'more layer accent stripe across top of viewport */
+    body::before {
+      content: "";
+      display: block;
+      height: 3px;
+      width: 100%;
+      background: linear-gradient(
+        90deg,
+        #c88743 0%,
+        #f7e6cc 32%,
+        #5e3622 64%,
+        #f08c3a 100%
+      );
+    }
+
+    ::-webkit-scrollbar { width: 9px; height: 9px; }
+    ::-webkit-scrollbar-track { background: var(--bg); }
+    ::-webkit-scrollbar-thumb {
+      background: var(--border);
+      border-radius: 999px;
+      border: 2px solid var(--bg);
+    }
+    ::-webkit-scrollbar-thumb:hover { background: var(--border-hi); }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.92em;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(217, 155, 82, 0.12);
+      border: 1px solid rgba(217, 155, 82, 0.25);
+      color: var(--mallow);
+    }
+
+    .wrap {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 20px 20px 44px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+    }
+
+    .brand-mark {
+      width: 42px;
+      height: 42px;
+      flex-shrink: 0;
+      filter: drop-shadow(0 3px 10px rgba(240, 140, 58, 0.25));
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 750;
+      letter-spacing: -0.015em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      line-height: 1.2;
+    }
+
+    .brand-llama { color: var(--text); }
+    .brand-smores {
+      background: linear-gradient(135deg, #ffe2b3 0%, #f5a654 55%, #e8772e 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      font-size: 12.5px;
+      margin-top: 3px;
+      font-family: var(--mono);
+    }
+
+    .poll-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      box-shadow: inset 0 1px 0 rgba(253, 246, 236, 0.04);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--dim);
+      flex-shrink: 0;
+    }
+    .dot.live { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.paused { background: var(--amber); }
+    .dot.err { background: var(--red); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 960px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+
+    .card {
+      background: linear-gradient(180deg, rgba(253, 246, 236, 0.025) 0%, rgba(253, 246, 236, 0) 100%), var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 16px;
+      box-shadow: inset 0 1px 0 rgba(253, 246, 236, 0.04), 0 4px 16px rgba(8, 4, 2, 0.28);
+    }
+
+    .card-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 7px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .card-value {
+      font-size: 19px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .card-meta {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+
+    .bar {
+      height: 7px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 9px;
+      box-shadow: inset 0 1px 2px rgba(8, 4, 2, 0.45);
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 0.25s ease, background 0.25s ease;
+    }
+    .bar-fill.ok { background: linear-gradient(90deg, #43b074, #6ee09e); }
+    .bar-fill.warn { background: linear-gradient(90deg, #de9b2a, #f7c557); }
+    .bar-fill.high { background: linear-gradient(90deg, #d44b3b, #f07b6c); }
+    .bar-fill.ram { background: linear-gradient(90deg, #d97228, #f7a752); }
+    .bar-fill.disk { background: linear-gradient(90deg, #99714d, #cca378); }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 9px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 15px;
+      margin-bottom: 16px;
+      box-shadow: inset 0 1px 0 rgba(253, 246, 236, 0.04), 0 4px 16px rgba(8, 4, 2, 0.24);
+    }
+
+    .controls .spacer { flex: 1; min-width: 8px; }
+
+    select, input[type="text"] {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 12.5px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    select:focus, input[type="text"]:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(240, 140, 58, 0.22);
+    }
+    input[type="text"] { width: 165px; }
+    input[type="text"]::placeholder { color: var(--dim); }
+
+    button {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, transform 0.08s ease;
+    }
+    button:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--border-hi);
+    }
+    button:active:not(:disabled) { transform: translateY(1px); }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+    button.primary {
+      background: linear-gradient(180deg, #f6a452 0%, #df7a28 100%);
+      border-color: #f8b873;
+      color: #1c110a;
+      font-weight: 700;
+      box-shadow: 0 2px 10px rgba(240, 140, 58, 0.26);
+    }
+    button.primary:hover:not(:disabled) {
+      background: linear-gradient(180deg, #fab366 0%, #e88635 100%);
+      border-color: #ffd099;
+    }
+    button.danger {
+      background: rgba(232, 99, 82, 0.14);
+      border-color: rgba(232, 99, 82, 0.45);
+      color: #ffaca1;
+    }
+    button.danger:hover:not(:disabled) {
+      background: rgba(232, 99, 82, 0.24);
+      border-color: rgba(232, 99, 82, 0.65);
+    }
+    button.sm { font-size: 12px; padding: 4px 9px; border-radius: 6px; }
+
+    .save-group { display: inline-flex; gap: 6px; align-items: center; }
+
+    .toast {
+      display: none;
+      margin-bottom: 14px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      font-family: var(--mono);
+    }
+    .toast.show { display: block; }
+    .toast.ok { border-color: rgba(92, 200, 138, 0.5); color: #a8efc6; }
+    .toast.err { border-color: rgba(232, 99, 82, 0.55); color: #ffc1b8; }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .section-head h2 {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 650;
+      color: var(--mallow);
+    }
+    .filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+    .table-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+      box-shadow: inset 0 1px 0 rgba(253, 246, 236, 0.04), 0 4px 16px rgba(8, 4, 2, 0.28);
+    }
+
+    table { width: 100%; border-collapse: collapse; }
+    th {
+      text-align: left;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(16, 11, 8, 0.55);
+      white-space: nowrap;
+    }
+    td {
+      padding: 11px 14px;
+      border-bottom: 1px solid rgba(68, 48, 37, 0.55);
+      vertical-align: middle;
+    }
+    tbody tr:hover { background: rgba(240, 140, 58, 0.04); }
+    tr:last-child td { border-bottom: none; }
+    tr.active-row { background: rgba(92, 200, 138, 0.07); }
+    tr.active-row:hover { background: rgba(92, 200, 138, 0.11); }
+
+    .sess-name { font-family: var(--mono); font-weight: 600; font-size: 13px; color: var(--text); }
+    .sess-preview {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+      max-width: 260px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .badges { display: flex; flex-wrap: wrap; gap: 5px; max-width: 250px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 650;
+      font-family: var(--mono);
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .badge.gpu { background: rgba(92, 200, 138, 0.16); color: #7ce6aa; border-color: rgba(92, 200, 138, 0.45); }
+    .badge.cram { background: rgba(247, 230, 204, 0.14); color: #fdf2df; border-color: rgba(247, 230, 204, 0.38); }
+    .badge.shm { background: rgba(240, 140, 58, 0.18); color: #ffb470; border-color: rgba(240, 140, 58, 0.46); }
+    .badge.disk { background: rgba(182, 143, 104, 0.16); color: #dbbe9f; border-color: rgba(182, 143, 104, 0.38); }
+    .badge.dirty { background: rgba(245, 184, 65, 0.16); color: #ffd670; border-color: rgba(245, 184, 65, 0.48); }
+    .badge.model { background: rgba(217, 155, 82, 0.16); color: #f4c687; border-color: rgba(217, 155, 82, 0.4); }
+    .badge.off { background: rgba(143, 116, 95, 0.2); color: #cdb7a4; border-color: rgba(143, 116, 95, 0.38); }
+
+    .num { font-family: var(--mono); font-size: 12.5px; white-space: nowrap; color: #e2cfc0; }
+    .row-actions { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+    .empty { text-align: center; padding: 34px 16px; color: var(--muted); }
+
+    footer {
+      margin-top: 16px;
+      font-size: 12px;
+      color: var(--dim);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--mono);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <defs>
+            <radialGradient id="emberGlow" cx="55%" cy="30%" r="55%">
+              <stop offset="0%" stop-color="#f08c3a" stop-opacity="0.42"/>
+              <stop offset="100%" stop-color="#f08c3a" stop-opacity="0"/>
+            </radialGradient>
+            <linearGradient id="grahamGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#e5ae6b"/>
+              <stop offset="100%" stop-color="#b87a3a"/>
+            </linearGradient>
+            <linearGradient id="mallowGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#fff8ee"/>
+              <stop offset="100%" stop-color="#ebd5b7"/>
+            </linearGradient>
+            <linearGradient id="chocGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#613724"/>
+              <stop offset="100%" stop-color="#3c2115"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="60" height="60" rx="14" fill="#1b120e" stroke="#6f4b34" stroke-width="1.8"/>
+          <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#emberGlow)"/>
+          <!-- Bottom graham -->
+          <rect x="12" y="41" width="40" height="8.5" rx="2.8" fill="url(#grahamGrad)"/>
+          <circle cx="19" cy="45.2" r="0.9" fill="#8f5a27"/>
+          <circle cx="27.5" cy="45.2" r="0.9" fill="#8f5a27"/>
+          <circle cx="36.5" cy="45.2" r="0.9" fill="#8f5a27"/>
+          <circle cx="45" cy="45.2" r="0.9" fill="#8f5a27"/>
+          <!-- Melted dark chocolate + drips -->
+          <rect x="11" y="33.5" width="42" height="8.8" rx="2.8" fill="url(#chocGrad)"/>
+          <rect x="16" y="39" width="4.2" height="5.5" rx="2.1" fill="#4d2b1b"/>
+          <rect x="35" y="39" width="4.5" height="6.4" rx="2.2" fill="#4d2b1b"/>
+          <rect x="45.5" y="39" width="3.6" height="4.8" rx="1.8" fill="#4d2b1b"/>
+          <!-- Gooey toasted marshmallow -->
+          <rect x="9.5" y="23.5" width="45" height="11.2" rx="5.5" fill="url(#mallowGrad)"/>
+          <ellipse cx="20" cy="34.2" rx="4.2" ry="2.4" fill="#f7ebd8"/>
+          <ellipse cx="42" cy="34.4" rx="4.6" ry="2.5" fill="#f7ebd8"/>
+          <ellipse cx="22" cy="27.5" rx="7" ry="2.4" fill="#e59e50" opacity="0.28"/>
+          <ellipse cx="44" cy="29.2" rx="6.5" ry="2.2" fill="#dc863a" opacity="0.26"/>
+          <!-- Top graham -->
+          <rect x="12" y="17" width="40" height="8" rx="2.8" fill="url(#grahamGrad)"/>
+          <circle cx="19" cy="21" r="0.9" fill="#8f5a27"/>
+          <circle cx="27.5" cy="21" r="0.9" fill="#8f5a27"/>
+          <circle cx="36.5" cy="21" r="0.9" fill="#8f5a27"/>
+          <circle cx="45" cy="21" r="0.9" fill="#8f5a27"/>
+          <!-- Campfire ember spark -->
+          <path d="M48.5 7.5C51.4 11.4 53 14.3 52.2 17.1C51.6 19.2 49.9 20.4 47.8 20.4C45.7 20.4 44.1 19 43.8 16.9C43.4 14.2 45.2 11.2 48.5 7.5Z" fill="#f07626"/>
+          <path d="M48.2 11.8C49.7 14 50.3 15.8 49.8 17.4C49.4 18.5 48.6 19.1 47.7 19.1C46.7 19.1 46 18.3 45.9 17.2C45.7 15.7 46.5 14 48.2 11.8Z" fill="#ffd46e"/>
+          <circle cx="47.8" cy="17.2" r="1.1" fill="#fff7db"/>
+          <circle cx="42.5" cy="10.4" r="1" fill="#ffb863" opacity="0.9"/>
+          <circle cx="53.5" cy="11.2" r="0.85" fill="#f08c3a" opacity="0.85"/>
+        </svg>
+        <div>
+          <h1><span><span class="brand-llama">Llama</span><span class="brand-smores">Smores</span></span> <span id="hdr-badge" class="badge off">...</span></h1>
+          <div class="subtitle" id="hdr-sub">Connecting to LlamaSmores proxy...</div>
+        </div>
+      </div>
+      <div class="poll-pill" title="Auto-refreshes every 2s only while this window has focus">
+        <span id="poll-dot" class="dot"></span>
+        <span id="poll-label">Initializing...</span>
+        <button class="sm" id="btn-refresh" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <div id="toast" class="toast"></div>
+
+    <section class="grid">
+      <div class="card">
+        <div class="card-label">
+          <span>Active Model</span>
+          <span id="card-pid">--</span>
+        </div>
+        <div class="card-value" id="card-state">--</div>
+        <div class="card-meta" id="card-state-meta">idle: -- · in-flight: --</div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">
+          <span>GPU VRAM</span>
+          <span id="card-vram-pct">--</span>
+        </div>
+        <div class="card-value" id="card-vram">--</div>
+        <div class="bar"><div id="bar-vram" class="bar-fill" style="width:0%"></div></div>
+        <div class="card-meta" id="card-vram-meta">--</div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">
+          <span>Hot RAM Tier (/dev/shm)</span>
+          <span id="card-dirty">--</span>
+        </div>
+        <div class="card-value" id="card-hot">--</div>
+        <div class="bar"><div id="bar-hot" class="bar-fill ram" style="width:0%"></div></div>
+        <div class="card-meta" id="card-hot-meta">--</div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">
+          <span>Cold NVMe Tier</span>
+          <span id="card-sess-cnt">--</span>
+        </div>
+        <div class="card-value" id="card-disk">--</div>
+        <div class="bar"><div id="bar-disk" class="bar-fill disk" style="width:0%"></div></div>
+        <div class="card-meta" id="card-disk-meta">--</div>
+      </div>
+    </section>
+
+    <section class="controls">
+      <select id="model-select" title="Select model to load or upload snapshots to"></select>
+      <button id="btn-load" class="primary" type="button">Load Model</button>
+      <button id="btn-unload" class="danger" type="button">Unload</button>
+      <button id="btn-unload-evict" class="danger" type="button" title="Save active session, flush to NVMe, free /dev/shm, stop backend">Unload + Evict SHM</button>
+      <button id="btn-flush" type="button">Flush SHM &rarr; NVMe</button>
+      <button id="btn-erase" type="button">Erase Slot 0</button>
+      <span class="spacer"></span>
+      <form id="save-form" class="save-group">
+        <input id="save-name" type="text" placeholder="snapshot-name" autocomplete="off">
+        <button id="btn-save" type="submit">Save Slot</button>
+      </form>
+      <input id="upload-input" type="file" accept=".bin" style="display:none">
+      <button id="btn-upload" type="button" title="Upload a .bin snapshot for the selected model">Upload .bin</button>
+    </section>
+
+    <div class="section-head">
+      <h2>Saved &amp; Active Sessions</h2>
+      <div class="filter-bar">
+        <select id="filter-model">
+          <option value="">All Models</option>
+        </select>
+        <span class="badge gpu">GPU SLOT 0</span>
+        <span class="badge cram">LLAMA RAM</span>
+        <span class="badge shm">SHM (RAM)</span>
+        <span class="badge disk">NVME</span>
+        <span class="badge dirty">UNFLUSHED</span>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th>Session</th>
+            <th>State / Location</th>
+            <th>Tokens</th>
+            <th>Size</th>
+            <th>Last Used</th>
+            <th style="text-align:right">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="sessions-body">
+          <tr><td colspan="7" class="empty">Loading sessions...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <footer>
+      <span id="foot-left">Auto-sessions: --</span>
+      <span id="foot-right">Last updated: --</span>
+    </footer>
+  </div>
+
+  <script>
+    // Works identically inside Tauri webview (tauri://localhost) and directly in browser (:20499)
+    const API_BASE = window.location.protocol.startsWith("http")
+      ? ""
+      : "http://127.0.0.1:20499";
+    const REFRESH_MS = 2000;
+    let timerId = null;
+    let busyAction = false;
+    let lastStatus = null;
+    let initializedModels = false;
+
+    const $ = (id) => document.getElementById(id);
+
+    function esc(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function fmtGiB(mib) {
+      if (mib == null) return "--";
+      return mib >= 1024 ? `${(mib / 1024).toFixed(2)} GiB` : `${mib.toFixed(1)} MiB`;
+    }
+
+    function fmtRelTime(tsSec) {
+      if (!tsSec) return "--";
+      const diff = Math.max(0, Math.floor(Date.now() / 1000 - tsSec));
+      if (diff < 5) return "just now";
+      if (diff < 60) return `${diff}s ago`;
+      if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+      if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+      return `${Math.floor(diff / 86400)}d ago`;
+    }
+
+    function fmtIdle(sec) {
+      if (sec == null) return "unloaded";
+      if (sec < 60) return `${Math.round(sec)}s`;
+      return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
+    }
+
+    function showToast(msg, kind = "ok") {
+      const el = $("toast");
+      el.textContent = msg;
+      el.className = `toast show ${kind}`;
+    }
+
+    function setControlsDisabled(disabled) {
+      busyAction = disabled;
+      ["btn-load", "btn-unload", "btn-unload-evict", "btn-flush", "btn-erase", "btn-save", "btn-upload"]
+        .forEach((id) => { $(id).disabled = disabled; });
+      if (!disabled && lastStatus) applyButtonStates(lastStatus);
+    }
+
+    function applyButtonStates(st) {
+      if (busyAction) return;
+      const selModel = $("model-select").value || st.default_model;
+      const sameLoaded = st.loaded && st.loaded_model === selModel;
+      $("btn-load").textContent = st.loaded && !sameLoaded ? "Switch Model" : "Load Model";
+      $("btn-load").disabled = sameLoaded;
+      $("btn-unload").disabled = !st.loaded;
+      $("btn-unload-evict").disabled = !st.loaded && (st.tiers?.hot_used_mib ?? 0) === 0;
+      $("btn-erase").disabled = !st.loaded;
+      $("btn-save").disabled = !st.loaded;
+      $("btn-flush").disabled = (st.tiers?.hot_dirty_count ?? 0) === 0 && !st.loaded;
+    }
+
+    function syncModelSelects(st) {
+      const models = st.models || [];
+      const sel = $("model-select");
+      const flt = $("filter-model");
+      const curSel = sel.value;
+      const curFlt = flt.value;
+
+      if (!initializedModels || sel.options.length !== models.length) {
+        sel.innerHTML = models
+          .map((m) => `<option value="${esc(m.id)}">${esc(m.display_name)} (${esc(m.id)})</option>`)
+          .join("");
+        flt.innerHTML = '<option value="">All Models</option>' + models
+          .map((m) => `<option value="${esc(m.id)}">${esc(m.id)}</option>`)
+          .join("");
+        sel.value = curSel || st.loaded_model || st.default_model;
+        flt.value = curFlt;
+        initializedModels = true;
+      }
+    }
+
+    function render(st) {
+      lastStatus = st;
+      syncModelSelects(st);
+
+      const loaded = Boolean(st.loaded);
+      const badge = $("hdr-badge");
+      badge.textContent = loaded ? `LOADED: ${st.loaded_model}` : "UNLOADED (0 VRAM)";
+      badge.className = `badge ${loaded ? "gpu" : "off"}`;
+      $("hdr-sub").textContent = `proxy ${st.proxy_url} → backend ${st.backend_url} · ${(st.models || []).length} configured model(s)`;
+
+      $("card-pid").textContent = st.pid ? `PID ${st.pid}` : "stopped";
+      $("card-state").textContent = loaded ? (st.loaded_model || "Running") : "Unloaded";
+      $("card-state").style.color = loaded ? "var(--green)" : "var(--muted)";
+      const idleLim = st.idle_timeout_seconds > 0 ? ` / ${st.idle_timeout_seconds}s` : "";
+      $("card-state-meta").textContent = `idle: ${fmtIdle(st.idle_seconds)}${idleLim} · in-flight: ${st.in_flight}`;
+
+      if (st.vram) {
+        const pct = Math.min(100, (st.vram.used_mib / st.vram.total_mib) * 100);
+        $("card-vram").textContent = fmtGiB(st.vram.used_mib);
+        $("card-vram-pct").textContent = `${pct.toFixed(0)}%`;
+        const bar = $("bar-vram");
+        bar.style.width = `${pct.toFixed(1)}%`;
+        bar.className = `bar-fill ${pct > 92 ? "high" : pct > 75 ? "warn" : "ok"}`;
+        $("card-vram-meta").textContent = `${fmtGiB(st.vram.free_mib)} free of ${fmtGiB(st.vram.total_mib)}`;
+      } else {
+        $("card-vram").textContent = "N/A";
+        $("card-vram-pct").textContent = "--";
+        $("card-vram-meta").textContent = "VRAM telemetry unavailable on this platform";
+      }
+
+      const tiers = st.tiers || {};
+      const hotPct = Math.min(100, ((tiers.hot_used_mib || 0) / (tiers.hot_max_mib || 1)) * 100);
+      $("card-hot").textContent = tiers.hot_dir ? fmtGiB(tiers.hot_used_mib || 0) : "Direct NVMe";
+      $("card-dirty").textContent = `${tiers.hot_dirty_count || 0} unflushed`;
+      $("bar-hot").style.width = `${hotPct.toFixed(1)}%`;
+      $("card-hot-meta").textContent = tiers.hot_dir
+        ? `cap ${fmtGiB(tiers.hot_max_mib)} · demote ${tiers.hot_to_disk_seconds}s`
+        : "Using OS page cache on NVMe";
+
+      const diskPct = Math.min(100, ((tiers.disk_used_mib || 0) / (tiers.disk_max_mib || 1)) * 100);
+      $("card-disk").textContent = fmtGiB(tiers.disk_used_mib || 0);
+      $("card-sess-cnt").textContent = `${(st.sessions || []).length} snapshot(s)`;
+      $("bar-disk").style.width = `${diskPct.toFixed(1)}%`;
+      $("card-disk-meta").textContent = `cap ${fmtGiB(tiers.disk_max_mib)} · ${tiers.disk_dir || ""}`;
+
+      applyButtonStates(st);
+
+      const byKey = new Map();
+      for (const s of st.sessions || []) {
+        byKey.set(`${s.model}/${s.name}`, { ...s });
+      }
+      const inRamSet = new Set(st.in_ram_sessions || []);
+      if (loaded && st.loaded_model) {
+        for (const name of inRamSet) {
+          const k = `${st.loaded_model}/${name}`;
+          if (!byKey.has(k)) {
+            byKey.set(k, { model: st.loaded_model, name, tier: "none", dirty: false, size_mib: null, tokens: null, last_used: Date.now() / 1000, preview: "" });
+          }
+        }
+        if (st.active_session) {
+          const k = `${st.loaded_model}/${st.active_session}`;
+          if (!byKey.has(k)) {
+            byKey.set(k, { model: st.loaded_model, name: st.active_session, tier: "none", dirty: false, size_mib: null, tokens: null, last_used: Date.now() / 1000, preview: "" });
+          }
+        }
+      }
+
+      const fltModel = $("filter-model").value;
+      const rows = Array.from(byKey.values())
+        .filter((r) => !fltModel || r.model === fltModel)
+        .sort((a, b) => {
+          const aAct = loaded && a.model === st.loaded_model && a.name === st.active_session ? 1 : 0;
+          const bAct = loaded && b.model === st.loaded_model && b.name === st.active_session ? 1 : 0;
+          if (aAct !== bAct) return bAct - aAct;
+          return (b.last_used || 0) - (a.last_used || 0);
+        });
+
+      const tbody = $("sessions-body");
+      if (rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="empty">No sessions yet. Send a request to <code>http://127.0.0.1:20499/v1</code> (e.g., <code>model#session</code>) or upload a <code>.bin</code> snapshot.</td></tr>';
+      } else {
+        tbody.innerHTML = rows.map((s) => {
+          const isActive = loaded && s.model === st.loaded_model && s.name === st.active_session;
+          const isInLlamaRam = loaded && s.model === st.loaded_model && inRamSet.has(s.name);
+          const inShm = s.tier === "hot" || s.tier === "hot+disk";
+          const onDisk = s.tier === "disk" || s.tier === "hot+disk";
+          const hasFile = inShm || onDisk;
+
+          const badges = [];
+          if (isActive) badges.push('<span class="badge gpu">GPU SLOT 0</span>');
+          if (isInLlamaRam) badges.push('<span class="badge cram">LLAMA RAM</span>');
+          if (inShm) badges.push('<span class="badge shm">SHM (RAM)</span>');
+          if (onDisk) badges.push('<span class="badge disk">NVME</span>');
+          if (s.dirty) badges.push('<span class="badge dirty">UNFLUSHED</span>');
+
+          const previewHtml = s.preview ? `<div class="sess-preview" title="${esc(s.preview)}">${esc(s.preview)}</div>` : "";
+          const tokStr = s.tokens != null ? Number(s.tokens).toLocaleString() : "--";
+          const sizeStr = s.size_mib != null ? fmtGiB(s.size_mib) : "live only";
+          const fullDate = s.last_used ? new Date(s.last_used * 1000).toLocaleString() : "";
+
+          return `<tr class="${isActive ? "active-row" : ""}">
+            <td><span class="badge model">${esc(s.model)}</span></td>
+            <td>
+              <div class="sess-name">${esc(s.name)}</div>
+              ${previewHtml}
+            </td>
+            <td><div class="badges">${badges.join("")}</div></td>
+            <td class="num">${tokStr}</td>
+            <td class="num">${sizeStr}</td>
+            <td class="num" title="${esc(fullDate)}">${fmtRelTime(s.last_used)}</td>
+            <td>
+              <div class="row-actions">
+                ${hasFile ? `<button class="sm" data-act="restore" data-model="${esc(s.model)}" data-name="${esc(s.name)}" ${busyAction ? "disabled" : ""}>Restore</button>` : ""}
+                ${hasFile ? `<button class="sm" data-act="download" data-model="${esc(s.model)}" data-name="${esc(s.name)}" ${busyAction ? "disabled" : ""}>Download</button>` : ""}
+                ${hasFile ? `<button class="sm danger" data-act="delete" data-model="${esc(s.model)}" data-name="${esc(s.name)}" ${busyAction ? "disabled" : ""}>Delete</button>` : ""}
+              </div>
+            </td>
+          </tr>`;
+        }).join("");
+      }
+
+      $("foot-left").textContent = `Auto-sessions: ${st.auto_sessions ? "ON (conv-<hash>.bin + model#tag)" : "OFF"} · Default model: ${st.default_model}`;
+      $("foot-right").textContent = `Last updated: ${new Date().toLocaleTimeString()}`;
+    }
+
+    async function fetchStatus() {
+      try {
+        const res = await fetch(`${API_BASE}/admin/status`, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        render(await res.json());
+        updatePollBadge(true);
+      } catch (err) {
+        $("poll-dot").className = "dot err";
+        $("poll-label").textContent = `Disconnected (${err.message})`;
+      }
+    }
+
+    async function runAdminAction(label, method, path, body = null) {
+      setControlsDisabled(true);
+      showToast(`${label}...`, "ok");
+      try {
+        const opts = { method, headers: {} };
+        if (body !== null) {
+          opts.headers["Content-Type"] = "application/json";
+          opts.body = JSON.stringify(body);
+        }
+        const res = await fetch(`${API_BASE}${path}`, opts);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+        let summary = `${label} complete.`;
+        if (data.startup_ms) summary = `Loaded ${data.model} in ${(data.startup_ms / 1000).toFixed(2)}s.`;
+        else if (data.unloaded) {
+          const fl = (data.flushed_to_disk || []).length;
+          const vAfter = data.vram_after ? fmtGiB(data.vram_after.used_mib) : "?";
+          summary = `Unloaded backend (VRAM now ${vAfter}, flushed ${fl} snapshot(s) to NVMe).`;
+        } else if (data.restored) {
+          const r = data.restored;
+          summary = `Restored ${r.filename} (${r.n_restored} tokens in ${(r.timings?.restore_ms ?? 0).toFixed(1)} ms).`;
+        } else if (data.n_saved != null) {
+          summary = `Saved ${data.filename} (${data.n_saved} tokens in ${(data.timings?.save_ms ?? 0).toFixed(1)} ms).`;
+        } else if (data.flushed) {
+          summary = `Flushed ${data.flushed.length} snapshot(s) to NVMe.`;
+        } else if (data.deleted) {
+          summary = `Deleted ${data.deleted}.`;
+        }
+        showToast(summary, "ok");
+      } catch (err) {
+        showToast(`${label} failed: ${err.message}`, "err");
+      } finally {
+        setControlsDisabled(false);
+        await fetchStatus();
+      }
+    }
+
+    function isWindowActive() {
+      return document.visibilityState === "visible" && document.hasFocus();
+    }
+
+    function updatePollBadge(connected = true) {
+      if (!connected) return;
+      if (isWindowActive()) {
+        $("poll-dot").className = "dot live";
+        $("poll-label").textContent = "Live (2s)";
+      } else {
+        $("poll-dot").className = "dot paused";
+        $("poll-label").textContent = "Paused (unfocused)";
+      }
+    }
+
+    function syncPolling() {
+      if (isWindowActive()) {
+        updatePollBadge(true);
+        if (!timerId) {
+          fetchStatus();
+          timerId = setInterval(fetchStatus, REFRESH_MS);
+        }
+      } else {
+        if (timerId) {
+          clearInterval(timerId);
+          timerId = null;
+        }
+        updatePollBadge(true);
+      }
+    }
+
+    window.addEventListener("focus", syncPolling);
+    window.addEventListener("blur", syncPolling);
+    document.addEventListener("visibilitychange", syncPolling);
+
+    $("model-select").addEventListener("change", () => { if (lastStatus) applyButtonStates(lastStatus); });
+    $("filter-model").addEventListener("change", () => { if (lastStatus) render(lastStatus); });
+    $("btn-refresh").addEventListener("click", fetchStatus);
+    $("btn-load").addEventListener("click", () => {
+      const model = $("model-select").value || null;
+      runAdminAction(`Loading ${model || "default model"}`, "POST", "/admin/load", { model, restore: true });
+    });
+    $("btn-unload").addEventListener("click", () => runAdminAction("Unloading backend", "POST", "/admin/unload", { save: true, evict_hot: false }));
+    $("btn-unload-evict").addEventListener("click", () => runAdminAction("Unloading & evicting SHM", "POST", "/admin/unload", { save: true, evict_hot: true }));
+    $("btn-flush").addEventListener("click", () => runAdminAction("Flushing SHM -> NVMe", "POST", "/admin/flush", { evict_hot: false }));
+    $("btn-erase").addEventListener("click", () => runAdminAction("Erasing slot 0", "POST", "/admin/erase"));
+
+    $("save-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const name = $("save-name").value.trim();
+      if (!name) { showToast("Enter a snapshot name first.", "err"); return; }
+      runAdminAction(`Saving ${name}`, "POST", "/admin/save", { session: name });
+      $("save-name").value = "";
+    });
+
+    $("btn-upload").addEventListener("click", () => $("upload-input").click());
+    $("upload-input").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      const model = $("model-select").value || lastStatus?.default_model;
+      if (!model) { showToast("No model selected.", "err"); return; }
+      const defaultName = file.name.replace(/[^\w.-]+/g, "_");
+      const targetName = prompt(`Upload snapshot for model "${model}" as:`, defaultName);
+      if (!targetName || !targetName.trim()) return;
+
+      setControlsDisabled(true);
+      showToast(`Uploading ${file.name} -> ${model}/${targetName.trim()}...`, "ok");
+      try {
+        const res = await fetch(
+          `${API_BASE}/admin/sessions/${encodeURIComponent(model)}/${encodeURIComponent(targetName.trim())}/upload`,
+          { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        const tokInfo = data.tokens != null ? `${data.tokens} tokens, ` : "";
+        showToast(`Uploaded ${data.uploaded} (${tokInfo}${data.size_mib} MiB).`, "ok");
+      } catch (err) {
+        showToast(`Upload failed: ${err.message}`, "err");
+      } finally {
+        setControlsDisabled(false);
+        await fetchStatus();
+      }
+    });
+
+    $("sessions-body").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-act]");
+      if (!btn || busyAction) return;
+      const { act, model, name } = btn.dataset;
+      if (act === "restore") {
+        runAdminAction(`Restoring ${model}/${name}`, "POST", "/admin/restore", { model, session: name });
+      } else if (act === "download") {
+        const a = document.createElement("a");
+        a.href = `${API_BASE}/admin/sessions/${encodeURIComponent(model)}/${encodeURIComponent(name)}/download`;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showToast(`Downloading ${model}/${name}...`, "ok");
+      } else if (act === "delete") {
+        if (confirm(`Delete session "${model}/${name}" from both SHM and NVMe?`)) {
+          runAdminAction(`Deleting ${model}/${name}`, "DELETE", `/admin/sessions/${encodeURIComponent(model)}/${encodeURIComponent(name)}`);
+        }
+      }
+    });
+
+    fetchStatus();
+    syncPolling();
+  </script>
+</body>
+</html>

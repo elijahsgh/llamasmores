@@ -1,0 +1,17 @@
+FROM registry.fedoraproject.org/fedora:45
+
+RUN dnf -y install \
+      rust \
+      cargo \
+      gcc \
+      gcc-c++ \
+      pkgconf-pkg-config \
+      webkit2gtk4.1-devel \
+      gtk3-devel \
+      libayatana-appindicator-gtk3-devel \
+      openssl-devel \
+      librsvg2-devel \
+      libxdo-devel \
+    && dnf clean all
+
+WORKDIR /workspace

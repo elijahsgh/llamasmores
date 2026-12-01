@@ -1,0 +1,81 @@
+# llamasmores configuration
+# Supports multiple llama.cpp GGUF models with per-model tiered KV-cache sessions.
+
+[server]
+proxy_host = "127.0.0.1"
+proxy_port = 20499
+backend_host = "127.0.0.1"
+backend_port = 20498
+llama_server_bin = "../llama.cpp/llama-server"
+default_model = "inkling-2-mini-iq4"
+auto_load_on_startup = false
+idle_timeout_seconds = 0
+startup_timeout_seconds = 120
+
+[sessions]
+auto_sessions = true
+default_session = "last.bin"
+cold_dir = "../sessions"
+# Hot RAM tier (used automatically on Linux; ignored/direct-NVMe if empty or on macOS/Windows)
+hot_dir = "/dev/shm/llamasmores"
+hot_to_disk_seconds = 600
+hot_max_mib = 4096
+disk_max_mib = 10240
+
+[models.inkling-2-mini-iq4]
+display_name = "Inkling 2 Mini (UD-IQ4_XS)"
+model_path = "../models/Inkling-2-Mini-UD-IQ4_XS.gguf"
+mmproj_path = "../models/mmproj-F16.gguf"
+mmproj_offload = false
+device = "Vulkan0"
+ctx_size = 65536
+cache_type_k = "q4_0"
+cache_type_v = "q4_0"
+cache_ram = 32768
+batch_size = 2048
+ubatch_size = 512
+threads = 16
+n_gpu_layers = 99
+parallel = 1
+flash_attn = "on"
+jinja = true
+backend_sampling = true
+no_op_offload = true
+override_tensor = 'blk\.(20|21)\.ffn_.*_exps\.weight=CPU'
+moe_cache_mib = 0
+
+[models.inkling-2-mini-q3]
+display_name = "Inkling 2 Mini (UD-Q3_K_XL)"
+model_path = "../models/Inkling-2-Mini-UD-Q3_K_XL.gguf"
+mmproj_path = "../models/mmproj-F16.gguf"
+mmproj_offload = false
+device = "Vulkan0"
+ctx_size = 65536
+cache_type_k = "q4_0"
+cache_type_v = "q4_0"
+cache_ram = 32768
+batch_size = 2048
+ubatch_size = 512
+threads = 16
+n_gpu_layers = 99
+parallel = 1
+flash_attn = "on"
+jinja = true
+backend_sampling = true
+no_op_offload = false
+
+# Example: add any other GGUF model (Qwen, Llama, Gemma, Mistral, etc.)
+# [models.qwen-3-8]
+# display_name = "Qwen 3.8"
+# model_path = "/path/to/Qwen-3.8-Q4_K_M.gguf"
+# device = "Vulkan0"
+# ctx_size = 65536
+# cache_type_k = "q4_0"
+# cache_type_v = "q4_0"
+# cache_ram = 32768
+# threads = 16
+# n_gpu_layers = 99
+# parallel = 1
+# flash_attn = "on"
+# jinja = true
+# backend_sampling = true

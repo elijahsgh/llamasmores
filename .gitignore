@@ -1,0 +1,30 @@
+# Rust / Cargo build outputs (keep Cargo.lock tracked for reproducible binary builds)
+/target/
+**/*.rs.bk
+*.pdb
+
+# Tauri build-generated capability schemas
+crates/llamasmores-tauri/gen/schemas/
+
+# Local LLM weights, KV-cache snapshots, and llama.cpp sidecar binaries (if placed inside repo)
+/models/
+/sessions/
+/llama.cpp/
+*.gguf
+*.bin
+.sessions-index.json
+
+# Logs and local environment overrides
+*.log
+.env
+.env.*
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
